@@ -1,7 +1,7 @@
 ---
 spec_id: 001-task-page-on-the-start-page-to-list-and
 title: Task page on the start page to list and create tasks
-status: approved
+status: building
 priority: P1
 shape: web-nextjs
 parent: ika100-demo/taskboard44-gitops:001-persistent-tasks-in-postgres-with-web-ui
@@ -155,3 +155,4 @@ Replaces the starter content of `/`; document API_URL in docs/env-vars.md.
 
 - 2026-12-13 created from the system plan, with its criteria (spec 147)
 - 2026-12-13 approved
+- 2026-12-13 building
