@@ -17,12 +17,14 @@ tasks:
     covers: [AC-001.3, AC-001.5, AC-001.6, AC-001.7]
     parallel_safe: true
     depends_on: [t1]
+    done: true
   - id: t3
     title: Task list component (tasks, empty text, load error)
     files: [app/_components/task-list.tsx, tests/task-list.test.tsx]
     covers: [AC-001.1, AC-001.2, AC-001.6]
     parallel_safe: true
     depends_on: [t1]
+    done: true
   - id: t4
     title: Task form client component and contract adapter
     files: [app/_components/task-form.tsx, tests/contract/adapter.ts, tests/task-form.test.tsx]
