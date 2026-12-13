@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createTaskAction } from "@/app/actions/tasks";
 import HomePage from "@/app/page";
 
 type Answer = Response | Error | "hang";
@@ -69,6 +70,10 @@ describe("start page task list", () => {
     expect(items[1]).toHaveTextContent("Buy milk");
     expect(items[2]).toHaveTextContent("Water plants");
     expect(items[0]).toHaveTextContent("2027-01-31");
+    const time = items[0].querySelector("time");
+    expect(time).not.toBeNull();
+    expect(time).toHaveAttribute("datetime", "2027-01-31");
+    expect(time).toHaveTextContent("2027-01-31");
     expect(items[0]).not.toHaveTextContent("No due date");
     expect(items[1]).toHaveTextContent("No due date");
     expect(items[2]).toHaveTextContent("No due date");
@@ -125,6 +130,9 @@ describe("start page creating a task", () => {
     const items = within(screen.getByRole("list")).getAllByRole("listitem");
     expect(items).toHaveLength(1);
     expect(items[0]).toHaveTextContent("No due date");
+    await waitFor(() => expect(titleInput()).toHaveValue(""));
+    expect(dateInput()).toHaveValue("");
+    await waitFor(() => expect(titleInput()).toHaveFocus());
   });
 });
 
@@ -162,10 +170,37 @@ describe("start page title validation", () => {
   });
 });
 
+describe("createTaskAction re-validation", () => {
+  it.each([
+    ["empty", "", "Please enter a title."],
+    ["only spaces", "   ", "Please enter a title."],
+    ["longer than 200", "a".repeat(201), "The title can have at most 200 characters."],
+    ["longer than 200 after trimming with surrounding spaces", `  ${"a".repeat(201)}  `, "The title can have at most 200 characters."],
+  ])("AC-001.4 the server action answers invalid for a title that is %s without calling the API", async (_name, title, message) => {
+    stubApi(json(200, []));
+    const result = await createTaskAction({ title, due_date: null });
+
+    expect(result).toMatchObject({ status: "invalid", field: "title", message });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("AC-001.4 the server action sends a title of 200 characters with surrounding spaces trimmed", async () => {
+    const title = "a".repeat(200);
+    stubApi(json(200, []), json(201, { id: "1", title, due_date: null }));
+    const result = await createTaskAction({ title: `  ${title}  `, due_date: null });
+
+    expect(result).toMatchObject({ status: "created" });
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(String((posts()[0] as [string, RequestInit])[1].body))).toEqual({ title, due_date: null });
+  });
+});
+
 describe("start page API rejections of the title", () => {
   it.each([
     ["string_too_long", "The title can have at most 200 characters."],
     ["string_type", "Please enter a title."],
+    ["string_too_short", "Please enter a title."],
+    ["missing", "Please enter a title."],
   ])("AC-001.5 maps a 422 of type %s to the title message and keeps values", async (type, message) => {
     stubApi(json(200, []), json(422, { detail: [{ loc: ["body", "title"], msg: "x", type }] }));
     await openPage();
@@ -181,12 +216,51 @@ describe("start page API rejections of the title", () => {
   });
 });
 
+describe("start page API rejections with other shapes", () => {
+  const saveFailed = "The task could not be saved. Please try again.";
+
+  it("AC-001.5 maps a 422 whose loc is the plain string title", async () => {
+    stubApi(json(200, []), json(422, { detail: [{ loc: "title", msg: "x", type: "string_too_long" }] }));
+    await openPage();
+
+    fill("Call Bob", "2027-03-04");
+    submit();
+
+    const message = "The title can have at most 200 characters.";
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(titleInput()).toHaveAccessibleDescription(message);
+    expect(titleInput()).toHaveValue("Call Bob");
+    expect(dateInput()).toHaveValue("2027-03-04");
+  });
+
+  it.each([
+    ["no detail", {}],
+    ["a string detail", { detail: "bad" }],
+    ["an object detail", { detail: { loc: ["body", "title"], type: "string_too_long" } }],
+    ["a detail array without a title entry", { detail: [] }],
+    ["malformed detail entries", { detail: [null, 7, { msg: "x" }] }],
+  ])("AC-001.7 shows the save error for a 422 with %s", async (_name, body) => {
+    stubApi(json(200, []), json(422, body));
+    await openPage();
+
+    fill("Call Bob", "2027-03-04");
+    submit();
+
+    expect(await screen.findByText(saveFailed)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(saveFailed);
+    expect(screen.queryByText("Please enter a title.")).not.toBeInTheDocument();
+    expect(titleInput()).toHaveValue("Call Bob");
+    expect(dateInput()).toHaveValue("2027-03-04");
+  });
+});
+
 describe("start page load failures", () => {
   it.each([
     ["503", json(503, { detail: "down" })],
     ["500", json(500, {})],
     ["404", json(404, {})],
     ["a 200 with a malformed body", json(200, { not: "an array" })],
+    ["a 200 array with an invalid item", json(200, [THREE[0], { id: "x", title: 5, due_date: null }])],
     ["a refused connection", new TypeError("fetch failed")],
   ])("AC-001.6 shows the load error with the form on %s", async (_name, answer) => {
     stubApi(answer);
@@ -198,13 +272,43 @@ describe("start page load failures", () => {
     expect(titleInput()).toBeInTheDocument();
   });
 
-  it("AC-001.6 shows the load error when the API does not answer within 5 seconds", async () => {
-    stubApi("hang");
+  it("AC-001.6 shows the load error with the form when API_URL is not set", async () => {
+    delete process.env.API_URL;
+    stubApi(json(200, THREE));
     await openPage();
 
     expect(screen.getByText("Tasks could not be loaded. Please try again later.")).toBeInTheDocument();
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+    expect(titleInput()).toBeInTheDocument();
+  });
+
+  it("AC-001.6 shows the load error only after the 5 second bound, and the call carries an abort signal", async () => {
+    stubApi("hang");
+    const started = Date.now();
+    await openPage();
+    const elapsed = Date.now() - started;
+
+    expect(elapsed).toBeGreaterThanOrEqual(4900);
+    expect(elapsed).toBeLessThan(6500);
+    expect((fetchMock.mock.calls[0][1] as RequestInit).signal).toBeInstanceOf(AbortSignal);
+    expect(screen.getByText("Tasks could not be loaded. Please try again later.")).toBeInTheDocument();
     expect(titleInput()).toBeInTheDocument();
   }, 15000);
+
+  it("AC-001.6 keeps the load error and lists a task created afterwards below it", async () => {
+    stubApi(json(503, {}), json(201, { id: "9", title: "Call Bob", due_date: null }));
+    await openPage();
+
+    fill("Call Bob");
+    submit();
+
+    expect(await screen.findByText("Task added.")).toBeInTheDocument();
+    const error = screen.getByText("Tasks could not be loaded. Please try again later.");
+    const items = within(screen.getByRole("list")).getAllByRole("listitem");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent("Call Bob");
+    expect(error.compareDocumentPosition(items[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 });
 
 describe("start page save failures", () => {
@@ -231,14 +335,50 @@ describe("start page save failures", () => {
     expect(screen.queryByText("Task added.")).not.toBeInTheDocument();
   });
 
-  it("AC-001.7 shows the save error when the API does not answer within 5 seconds", async () => {
+  it("AC-001.7 shows the save error in the alert only after the 5 second bound, and the call carries an abort signal", async () => {
     stubApi(json(200, []), "hang");
     await openPage();
 
     fill("Call Bob");
+    const started = Date.now();
     submit();
 
-    expect(await screen.findByText(saveFailed, undefined, { timeout: 8000 })).toBeInTheDocument();
+    const alert = await screen.findByText(saveFailed, undefined, { timeout: 8000 });
+    const elapsed = Date.now() - started;
+    expect(screen.getByRole("alert")).toHaveTextContent(saveFailed);
+    expect(alert).toBeInTheDocument();
+    expect(elapsed).toBeGreaterThanOrEqual(4900);
+    expect(elapsed).toBeLessThan(6500);
+    expect((posts()[0] as [string, RequestInit])[1].signal).toBeInstanceOf(AbortSignal);
     expect(titleInput()).toHaveValue("Call Bob");
   }, 15000);
+
+  it("AC-001.7 shows Adding…, disables the button and sets aria-busy while saving, and focus stays on the button after the error", async () => {
+    let finish: (r: Response) => void = () => {};
+    fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      if ((init?.method ?? "GET").toUpperCase() === "POST") {
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+      }
+      return Promise.resolve(json(200, []));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await openPage();
+
+    fill("Call Bob");
+    screen.getByRole("button", { name: "Add task" }).focus();
+    submit();
+
+    const busy = await screen.findByRole("button", { name: "Adding…" });
+    expect(busy).toBeDisabled();
+    expect(screen.getByRole("form", { name: "New task" })).toHaveAttribute("aria-busy", "true");
+
+    finish(json(503, {}));
+    expect(await screen.findByText(saveFailed)).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Add task" });
+    expect(button).toBeEnabled();
+    await waitFor(() => expect(button).toHaveFocus());
+    expect(screen.getByRole("form", { name: "New task" })).not.toHaveAttribute("aria-busy", "true");
+  });
 });
