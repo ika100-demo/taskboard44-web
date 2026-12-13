@@ -10,6 +10,7 @@ tasks:
     covers: [AC-001.4]
     parallel_safe: true
     depends_on: []
+    done: true
   - id: t2
     title: Server-side Task API client and createTaskAction
     files: [lib/tasks/api.ts, app/actions/tasks.ts, docs/env-vars.md, tests/tasks-api.test.ts]
